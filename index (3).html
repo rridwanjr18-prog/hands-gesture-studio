@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Hand Gesture Studio</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;background:#080b18;color:#f5f7ff;font-family:system-ui,Arial,sans-serif;min-height:100vh}
+  .wrap{max-width:900px;margin:auto;padding:20px}
+  header{text-align:center;margin-bottom:18px}
+  h1{font-size:clamp(25px,6vw,38px);margin:8px 0;background:linear-gradient(90deg,#70e1ff,#d58bff);-webkit-background-clip:text;color:transparent}
+  p{color:#aeb8d4;margin:6px 0}
+  .stage{position:relative;width:100%;aspect-ratio:4/3;background:#11182c;border:1px solid #303b60;border-radius:20px;overflow:hidden;box-shadow:0 15px 50px #0008}
+  video,canvas{position:absolute;width:100%;height:100%;inset:0;object-fit:cover;transform:scaleX(-1)}
+  #overlay{pointer-events:none}
+  .hud{position:absolute;left:12px;right:12px;top:12px;display:flex;justify-content:space-between;gap:8px;z-index:2}
+  .pill{background:#080b18cc;border:1px solid #ffffff25;padding:8px 12px;border-radius:30px;font-size:13px;backdrop-filter:blur(8px)}
+  .controls{display:flex;flex-wrap:wrap;gap:10px;margin:15px 0}
+  button{border:0;border-radius:12px;padding:12px 17px;background:#7c5cff;color:white;font-weight:700;font-size:15px}
+  button.secondary{background:#202a45;color:#e9edff}
+  button:disabled{opacity:.5}
+  .info{background:#11182c;border:1px solid #283455;padding:15px;border-radius:16px;margin-top:12px}
+  .info strong{color:#8ce7ff}
+  .hint{font-size:13px;line-height:1.55}
+  #status{color:#ffd37b}
+  .spark{position:absolute;inset:0;pointer-events:none}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>HAND GESTURE STUDIO</h1>
+    <p>Gerakkan tanganmu, lihat efeknya muncul secara langsung ✨</p>
+  </header>
+  <div class="stage">
+    <video id="video" autoplay playsinline muted></video>
+    <canvas id="overlay"></canvas>
+    <div class="hud">
+      <span class="pill" id="gesture">Gesture: belum terdeteksi</span>
+      <span class="pill" id="fps">CAMERA OFF</span>
+    </div>
+  </div>
+  <div class="controls">
+    <button id="start">Aktifkan Kamera</button>
+    <button class="secondary" id="stop" disabled>Matikan</button>
+    <button class="secondary" id="flip">Ganti Kamera</button>
+  </div>
+  <div class="info">
+    <strong id="effectTitle">Cara menggunakan</strong>
+    <p class="hint" id="effectText">Tekan “Aktifkan Kamera”, izinkan akses kamera, lalu tunjukkan tangan ke kamera. Coba bentuk ✌️, 👍, ✊, atau buka telapak tangan.</p>
+    <p class="hint" id="status">Status: menunggu kamera.</p>
+  </div>
+  <div class="info hint">
+    <strong>Gesture yang didukung</strong>
+    <p>✌️ Peace: efek bintang · 👍 Jempol: hati · ✊ Kepalan: lingkaran energi · 🖐️ Telapak terbuka: hujan partikel · 🤘 Rock: kilatan warna</p>
+    <p style="color:#aeb8d4">Catatan: deteksi berjalan di browser dan membutuhkan koneksi internet untuk memuat model MediaPipe pertama kali.</p>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+<script>
+const video=document.getElementById('video');
+const canvas=document.getElementById('overlay');
+const ctx=canvas.getContext('2d');
+const gestureEl=document.getElementById('gesture');
+const fpsEl=document.getElementById('fps');
+const statusEl=document.getElementById('status');
+const titleEl=document.getElementById('effectTitle');
+const textEl=document.getElementById('effectText');
+const startBtn=document.getElementById('start');
+const stopBtn=document.getElementById('stop');
+let camera=null, stream=null, facing='user', hands=null, lastTime=0, particles=[];
+let currentGesture='Belum terdeteksi';
+
+function resize(){const r=canvas.getBoundingClientRect();canvas.width=Math.max(1,Math.round(r.width*devicePixelRatio));canvas.height=Math.max(1,Math.round(r.height*devicePixelRatio));ctx.setTransform(devicePixelRatio,0,0,devicePixelRatio,0,0)}
+new ResizeObserver(resize).observe(canvas);
+resize();
+
+function dist(a,b){return Math.hypot(a.x-b.x,a.y-b.y)}
+function fingerUp(lm,tip,pip){return lm[tip].y<lm[pip].y}
+function classify(lm){
+  const index=fingerUp(lm,8,6), middle=fingerUp(lm,12,10), ring=fingerUp(lm,16,14), pinky=fingerUp(lm,20,18);
+  const thumb=dist(lm[4],lm[0])>dist(lm[3],lm[0])*1.15;
+  if(thumb && !index && !middle && !ring && !pinky) return 'Jempol';
+  if(index && middle && !ring && !pinky) return 'Peace';
+  if(index && !middle && !ring && pinky) return 'Rock';
+  if(index && middle && ring && pinky) return 'Telapak terbuka';
+  if(!index && !middle && !ring && !pinky) return 'Kepalan';
+  return 'Tangan terdeteksi';
+}
+function spawn(x,y,type){
+  const colors={Peace:['#8be9ff','#fff'],Jempol:['#ff6bb5','#ffb4dc'],Rock:['#b28cff','#70e1ff'],'Telapak terbuka':['#70e1ff','#fff'],Kepalan:['#ffcf70','#ff7b7b']};
+  const palette=colors[type]||['#fff'];
+  for(let i=0;i<5;i++)particles.push({x,y,vx:(Math.random()-.5)*5,vy:(Math.random()-.5)*5-1,life:1,color:palette[i%palette.length],type});
+}
+function drawParticles(){
+  ctx.save();
+  for(const p of particles){
+    p.x+=p.vx;p.y+=p.vy;p.vy+=.025;p.life-=.018;
+    ctx.globalAlpha=Math.max(0,p.life);
+    ctx.fillStyle=p.color;
+    if(p.type==='Jempol'){
+      ctx.font='24px system-ui';ctx.fillText('♥',p.x,p.y);
+    }else if(p.type==='Peace'){
+      ctx.font='18px system-ui';ctx.fillText('✦',p.x,p.y);
+    }else{
+      ctx.beginPath();ctx.arc(p.x,p.y,3+4*(1-p.life),0,Math.PI*2);ctx.fill();
+    }
+  }
+  ctx.restore();
+  particles=particles.filter(p=>p.life>0);
+}
+function onResults(results){
+  const w=canvas.clientWidth,h=canvas.clientHeight;
+  ctx.clearRect(0,0,w,h);
+  if(results.multiHandLandmarks && results.multiHandLandmarks.length){
+    const lm=results.multiHandLandmarks[0];
+    const g=classify(lm);
+    const x=(1-lm[9].x)*w,y=lm[9].y*h;
+    gestureEl.textContent='Gesture: '+g;
+    if(g!==currentGesture){
+      currentGesture=g;spawn(x,y,g);
+      const descriptions={
+        'Jempol':['Thumbs up! 💗','Efek hati sedang muncul.'],
+        'Peace':['Peace! ✌️','Efek bintang mengikuti tanganmu.'],
+        'Rock':['Rock on! 🤘','Kilatan energi warna-warni muncul.'],
+        'Telapak terbuka':['Telapak terbuka 🖐️','Partikel turun seperti hujan.'],
+        'Kepalan':['Power! ✊','Lingkaran energi muncul di sekitar tangan.'],
+        'Tangan terdeteksi':['Tangan terdeteksi','Coba bentuk gesture yang tersedia.']
+      };
+      const d=descriptions[g]||descriptions['Tangan terdeteksi'];titleEl.textContent=d[0];textEl.textContent=d[1];
+    }
+    // Draw hand landmark dots and connecting lines.
+    const edges=[[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
+    ctx.strokeStyle='#78e7ff';ctx.lineWidth=2;
+    for(const [a,b] of edges){ctx.beginPath();ctx.moveTo((1-lm[a].x)*w,lm[a].y*h);ctx.lineTo((1-lm[b].x)*w,lm[b].y*h);ctx.stroke()}
+    for(const pt of lm){ctx.beginPath();ctx.arc((1-pt.x)*w,pt.y*h,3,0,Math.PI*2);ctx.fillStyle='#ffffff';ctx.fill()}
+    if(g==='Kepalan'||g==='Jempol'){ctx.beginPath();ctx.arc(x,y,35+Math.sin(Date.now()/150)*7,0,Math.PI*2);ctx.strokeStyle='#ffca70';ctx.lineWidth=3;ctx.stroke()}
+    if(g==='Telapak terbuka' && Math.random()<.55)spawn(Math.random()*w,0,g);
+    if(g==='Rock' && Math.random()<.25){ctx.fillStyle='rgba(160,120,255,.18)';ctx.fillRect(0,0,w,h)}
+  }else{
+    gestureEl.textContent='Gesture: arahkan tangan ke kamera';
+    currentGesture='Belum terdeteksi';
+  }
+  drawParticles();
+  const now=performance.now();
+  if(lastTime)fpsEl.textContent=Math.round(1000/(now-lastTime))+' FPS';
+  lastTime=now;
+}
+async function start(){
+  if(!window.Hands){statusEl.textContent='Status: model belum termuat. Periksa koneksi internet lalu muat ulang.';return}
+  try{
+    startBtn.disabled=true;
+    statusEl.textContent='Status: meminta izin kamera...';
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:facing,width:{ideal:1280},height:{ideal:720}},audio:false});
+    video.srcObject=stream;
+    await video.play();
+    hands=new Hands({locateFile:(file)=>`https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`});
+    hands.setOptions({maxNumHands:1,modelComplexity:1,minDetectionConfidence:.6,minTrackingConfidence:.6});
+    hands.onResults(onResults);
+    camera=new Camera(video,{onFrame:async()=>{if(hands)await hands.send({image:video})},width:1280,height:720});
+    camera.start();
+    statusEl.textContent='Status: kamera aktif. Tunjukkan tanganmu!';
+    startBtn.disabled=true;stopBtn.disabled=false;
+  }catch(e){
+    statusEl.textContent='Status: kamera gagal dibuka. Pastikan izin kamera aktif dan halaman dibuka lewat HTTPS.';
+    startBtn.disabled=false;
+  }
+}
+function stop(){
+  if(camera){camera.stop();camera=null}
+  if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}
+  if(hands){hands.close();hands=null}
+  video.srcObject=null;ctx.clearRect(0,0,canvas.clientWidth,canvas.clientHeight);
+  startBtn.disabled=false;stopBtn.disabled=true;fpsEl.textContent='CAMERA OFF';
+  statusEl.textContent='Status: kamera dimatikan.';
+}
+startBtn.addEventListener('click',start);
+stopBtn.addEventListener('click',stop);
+document.getElementById('flip').addEventListener('click',async()=>{
+  const wasOn=!!stream; if(wasOn)stop(); facing=facing==='user'?'environment':'user';
+  if(wasOn)await start();
+});
+window.addEventListener('beforeunload',stop);
+</script>
+</body>
+</html>
